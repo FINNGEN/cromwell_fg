@@ -496,8 +496,8 @@ Supported values (case-insensitive):
 | `n1`   | 1, or a multiple of 2, up to 96 | 0.9 – 6.5 GB |
 | `n2`   | multiple of 2 up to 32, then multiple of 4 | 1 – 8 GB |
 | `n2d`  | 2, 4, 8, 16, then multiple of 16 up to 96 | 0.5 – 8 GB |
-| `n4`   | multiple of 2, 2 – 80 | 2 – 8 GB |
-| `n4d`  | 2, 4, 8, 16, then multiple of 16 up to 96 | 0.5 – 8 GB |
+| `n4`   | multiple of 2, 2 – 80 (max 640 GB memory) | 2 – 8 GB |
+| `n4d`  | 2, 4, 8, 16, then multiple of 16 up to 96 (max 768 GB memory) | 0.5 – 8 GB |
 | `e2`   | multiple of 2, 2 – 32 (max 128 GB memory) | 0.5 – 8 GB |
 
 As with the default behavior, `cpu` and `memory` are rounded up to the nearest valid shape of the family: memory below
@@ -508,7 +508,8 @@ Rules and limitations:
 * [`predefinedMachineType`](#predefinedmachinetype-alpha) takes precedence over `machineFamily`, which takes precedence over the family implied by `cpuPlatform`. `cpuPlatform` is still passed to GCP as the minimum CPU platform; make sure it is valid for the selected family.
 * GPU accelerators (`gpuCount`/`gpuType`) can only be used with `n1`; any other family fails validation.
 * `n4` and `n4d` only support Hyperdisk. On these families the boot disk and all `SSD` and `HDD` disks are created as `hyperdisk-balanced`, and `LOCAL` disks fail validation.
-* `e2` requests above 32 vCPUs or 128 GB of memory fail validation.
+* Requests above a family's vCPU or memory maximum fail validation instead of being capped: `n4` above 80 vCPUs or
+  640 GB, `n4d` above 96 vCPUs or 768 GB, `e2` above 32 vCPUs or 128 GB.
 
 The easiest way to apply a family to all tasks of a workflow is through the `default_runtime_attributes` workflow option.
 A task's own `machineFamily` still overrides it:

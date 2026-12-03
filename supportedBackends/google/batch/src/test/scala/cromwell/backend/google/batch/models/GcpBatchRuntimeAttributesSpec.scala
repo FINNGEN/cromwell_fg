@@ -357,6 +357,54 @@ final class GcpBatchRuntimeAttributesSpec
       )
     }
 
+    "fail to validate too many cpus with the n4 machine family" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "cpu" -> WomInteger(81),
+        "machineFamily" -> WomString("n4")
+      )
+      assertBatchRuntimeAttributesFailedCreation(
+        runtimeAttributes,
+        "The n4 machine family supports at most 80 cpus, but 81 were requested."
+      )
+    }
+
+    "fail to validate too much memory with the n4 machine family" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "memory" -> WomString("641 GB"),
+        "machineFamily" -> WomString("n4")
+      )
+      assertBatchRuntimeAttributesFailedCreation(
+        runtimeAttributes,
+        "The n4 machine family supports at most"
+      )
+    }
+
+    "fail to validate too many cpus with the n4d machine family" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "cpu" -> WomInteger(97),
+        "machineFamily" -> WomString("n4d")
+      )
+      assertBatchRuntimeAttributesFailedCreation(
+        runtimeAttributes,
+        "The n4d machine family supports at most 96 cpus, but 97 were requested."
+      )
+    }
+
+    "fail to validate too much memory with the n4d machine family" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "memory" -> WomString("769 GB"),
+        "machineFamily" -> WomString("n4d")
+      )
+      assertBatchRuntimeAttributesFailedCreation(
+        runtimeAttributes,
+        "The n4d machine family supports at most"
+      )
+    }
+
     "ignore machineFamily constraints when predefinedMachineType is set" in {
       val runtimeAttributes = Map(
         "docker" -> WomString("ubuntu:latest"),

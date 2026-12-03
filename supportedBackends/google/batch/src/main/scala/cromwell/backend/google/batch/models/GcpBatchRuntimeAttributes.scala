@@ -271,20 +271,13 @@ object GcpBatchRuntimeAttributes {
     val disks: Seq[GcpBatchAttachedDisk] =
       RuntimeAttributesValidation.extract(disksValidation(runtimeAttrsConfig), validatedRuntimeAttributes)
 
-    effectiveMachineFamily foreach {
-      case family if family.requiresHyperdisk && disks.exists(_.diskType == DiskType.LOCAL) =>
+    effectiveMachineFamily foreach { family =>
+      if (family.requiresHyperdisk && disks.exists(_.diskType == DiskType.LOCAL)) {
         throw new RuntimeException(
           s"The ${family.family} machine family only supports Hyperdisk storage, so LOCAL (local SSD) disks cannot be used. Use SSD or HDD disks instead."
         )
-      case E2CustomMachineType if cpu.value > E2CustomMachineType.maxCpu =>
-        throw new RuntimeException(
-          s"The e2 machine family supports at most ${E2CustomMachineType.maxCpu} cpus, but $cpu were requested."
-        )
-      case E2CustomMachineType if memory.bytes > E2CustomMachineType.maxMemory.bytes =>
-        throw new RuntimeException(
-          s"The e2 machine family supports at most ${E2CustomMachineType.maxMemory} of memory, but $memory was requested."
-        )
-      case _ => ()
+      }
+      family.limitViolation(memory, cpu) foreach { message => throw new RuntimeException(message) }
     }
 
     new GcpBatchRuntimeAttributes(

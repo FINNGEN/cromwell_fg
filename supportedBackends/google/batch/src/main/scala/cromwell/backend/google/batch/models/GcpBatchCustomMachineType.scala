@@ -56,6 +56,33 @@ trait CustomMachineType {
   def memoryFactor: MemorySize
 
   /**
+    * The maximum number of cpus for a custom machine type of this family, if limited.
+    */
+  def maxCpu: Option[Int] = None
+
+  /**
+    * The maximum total memory for a custom machine type of this family, if limited.
+    */
+  def maxMemory: Option[MemorySize] = None
+
+  /**
+    * Describes why the requested memory and cpu cannot fit a custom machine type of this family, if they cannot.
+    * Requests over the limits are rejected rather than clamped, since clamping would silently produce an undersized
+    * or invalid VM.
+    */
+  def limitViolation(requestedMemory: MemorySize, requestedCpu: Int Refined Positive): Option[String] = {
+    val cpuViolation = maxCpu.collect {
+      case max if requestedCpu.value > max =>
+        s"The $family machine family supports at most $max cpus, but ${requestedCpu.value} were requested."
+    }
+    lazy val memoryViolation = maxMemory.collect {
+      case max if validateMemory(requestedMemory).bytes > max.bytes =>
+        s"The $family machine family supports at most ${max.toMBString} of memory, but ${requestedMemory.toMBString} was requested."
+    }
+    cpuViolation orElse memoryViolation
+  }
+
+  /**
     * Increase the cpu to the next valid amount for this machine type.
     */
   def validateCpu(cpu: Int Refined Positive): Int
@@ -69,6 +96,8 @@ trait CustomMachineType {
     * Generates a custom machine type based on the requested memory and cpu
     */
   def machineType(requestedMemory: MemorySize, requestedCpu: Int Refined Positive, jobLogger: Logger): String = {
+    limitViolation(requestedMemory, requestedCpu) foreach { message => throw new IllegalArgumentException(message) }
+
     val memory = requestedMemory |> validateMemory
     val cpu = requestedCpu |> validateCpu
 
@@ -143,6 +172,7 @@ object CustomMachineType {
 
   /**
     * Valid cpu counts for N2D and N4D: 2, 4, 8, 16, then multiples of 16 up to 96.
+    * Counts above 96 are capped at 96; families that must reject them instead set `maxCpu`.
     */
   private[models] def validateAmdCpu(cpu: Int): Int =
     cpu match {
@@ -212,7 +242,7 @@ case object N2DCustomMachineType extends CustomMachineType {
 }
 
 /**
-  * N4 machines only support Hyperdisk storage.
+  * N4 machines only support Hyperdisk storage, and support at most 80 cpus and 640 GB of memory.
   */
 case object N4CustomMachineType extends CustomMachineType {
   override val family: String = "n4"
@@ -221,17 +251,20 @@ case object N4CustomMachineType extends CustomMachineType {
   override val minMemoryPerCpu: MemorySize = MemorySize(2.0, MemoryUnit.GB)
   override val maxMemoryPerCpu: MemorySize = MemorySize(8.0, MemoryUnit.GB)
   override val memoryFactor: MemorySize = MemorySize(256, MemoryUnit.MB)
+  override val maxCpu: Option[Int] = Option(80)
+  // 80 cpus at 8 GB per cpu; extended memory is not used
+  override val maxMemory: Option[MemorySize] = Option(MemorySize(640, MemoryUnit.GB))
 
   override def validateCpu(cpu: Refined[Int, Positive]): Int =
-    // Any multiple of 2, between 2 and 80
-    (2 max (cpu.value + (cpu.value % 2))) min 80
+    // Any multiple of 2, at least 2. The maximum of 80 is enforced by `limitViolation`.
+    2 max (cpu.value + (cpu.value % 2))
 
   override def validateMemory(memory: MemorySize): MemorySize =
     memory.asMultipleOf(memoryFactor)
 }
 
 /**
-  * N4D machines only support Hyperdisk storage.
+  * N4D machines only support Hyperdisk storage, and support at most 96 cpus and 768 GB of memory.
   */
 case object N4DCustomMachineType extends CustomMachineType {
   override val family: String = "n4d"
@@ -240,7 +273,11 @@ case object N4DCustomMachineType extends CustomMachineType {
   override val minMemoryPerCpu: MemorySize = MemorySize(0.5, MemoryUnit.GB)
   override val maxMemoryPerCpu: MemorySize = MemorySize(8.0, MemoryUnit.GB)
   override val memoryFactor: MemorySize = MemorySize(256, MemoryUnit.MB)
+  override val maxCpu: Option[Int] = Option(96)
+  // 96 cpus at 8 GB per cpu; extended memory is not used
+  override val maxMemory: Option[MemorySize] = Option(MemorySize(768, MemoryUnit.GB))
 
+  // Requests above 96 cpus are rejected by `limitViolation` before reaching the shared helper's cap
   override def validateCpu(cpu: Refined[Int, Positive]): Int = CustomMachineType.validateAmdCpu(cpu.value)
 
   override def validateMemory(memory: MemorySize): MemorySize =
@@ -257,12 +294,12 @@ case object E2CustomMachineType extends CustomMachineType {
   override val maxMemoryPerCpu: MemorySize = MemorySize(8.0, MemoryUnit.GB)
   override val memoryFactor: MemorySize = MemorySize(256, MemoryUnit.MB)
 
-  val maxCpu: Int = 32
-  val maxMemory: MemorySize = MemorySize(128, MemoryUnit.GB)
+  override val maxCpu: Option[Int] = Option(32)
+  override val maxMemory: Option[MemorySize] = Option(MemorySize(128, MemoryUnit.GB))
 
   override def validateCpu(cpu: Refined[Int, Positive]): Int =
-    // Any multiple of 2, between 2 and 32
-    (2 max (cpu.value + (cpu.value % 2))) min maxCpu
+    // Any multiple of 2, at least 2. The maximum of 32 is enforced by `limitViolation`.
+    2 max (cpu.value + (cpu.value % 2))
 
   override def validateMemory(memory: MemorySize): MemorySize =
     memory.asMultipleOf(memoryFactor)

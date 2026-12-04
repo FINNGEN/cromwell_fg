@@ -179,4 +179,13 @@ class GcpBatchMachineConstraintsSpec extends AnyFlatSpec with CromwellTimeoutSpe
     CustomMachineType.fromFamily(" n2d ") shouldBe Option(N2DCustomMachineType)
     CustomMachineType.fromFamily("c3") shouldBe None
   }
+
+  it should "derive the machine family of a predefined machine type" in {
+    CustomMachineType.fromPredefinedMachineType("n4-standard-8") shouldBe Option(N4CustomMachineType)
+    CustomMachineType.fromPredefinedMachineType("n4d-highcpu-16") shouldBe Option(N4DCustomMachineType)
+    CustomMachineType.fromPredefinedMachineType("e2-medium") shouldBe Option(E2CustomMachineType)
+    CustomMachineType.fromPredefinedMachineType("n2-custom-4-8192") shouldBe Option(N2CustomMachineType)
+    CustomMachineType.fromPredefinedMachineType("custom-4-4096") shouldBe None
+    CustomMachineType.fromPredefinedMachineType("c3-standard-4") shouldBe None
+  }
 }

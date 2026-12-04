@@ -65,9 +65,30 @@ final case class GcpBatchRuntimeAttributes(cpu: Int Refined Positive,
                                            noAddress: Boolean,
                                            checkpointFilename: Option[String],
                                            machineFamily: Option[CustomMachineType] = None
-)
+) {
+
+  /**
+    * The supported family whose disk constraints apply: that of the predefined machine type if one is set, otherwise
+    * the explicit `machineFamily`.
+    */
+  lazy val diskMachineFamily: Option[CustomMachineType] =
+    GcpBatchRuntimeAttributes.diskMachineFamily(machine, machineFamily)
+
+  /**
+    * Whether the VM only supports Hyperdisk, so its boot disk and SSD/HDD disks must be created as Hyperdisk Balanced.
+    */
+  lazy val hyperdiskOnly: Boolean = diskMachineFamily.exists(_.requiresHyperdisk)
+}
 
 object GcpBatchRuntimeAttributes {
+
+  def diskMachineFamily(machine: Option[MachineType],
+                        machineFamily: Option[CustomMachineType]
+  ): Option[CustomMachineType] =
+    machine match {
+      case Some(predefined) => CustomMachineType.fromPredefinedMachineType(predefined.machineType)
+      case None => machineFamily
+    }
 
   val ZonesKey = "zones"
   private val ZonesDefaultValue = WomString("us-central1-a us-central1-b us-central1-c us-central1-f")
@@ -271,12 +292,17 @@ object GcpBatchRuntimeAttributes {
     val disks: Seq[GcpBatchAttachedDisk] =
       RuntimeAttributesValidation.extract(disksValidation(runtimeAttrsConfig), validatedRuntimeAttributes)
 
-    effectiveMachineFamily foreach { family =>
-      if (family.requiresHyperdisk && disks.exists(_.diskType == DiskType.LOCAL)) {
+    // Disk constraints also apply to predefined machine types of a supported family, e.g. "n4-standard-8"
+    diskMachineFamily(machineType, machineFamily) foreach { family =>
+      if (!family.supportsLocalSsd && disks.exists(_.diskType == DiskType.LOCAL)) {
         throw new RuntimeException(
-          s"The ${family.family} machine family only supports Hyperdisk storage, so LOCAL (local SSD) disks cannot be used. Use SSD or HDD disks instead."
+          s"The ${family.family} machine family ${family.localSsdUnsupportedReason}. Use SSD or HDD disks instead."
         )
       }
+    }
+
+    // cpu and memory limits only apply to the custom machine type built from them
+    effectiveMachineFamily foreach { family =>
       family.limitViolation(memory, cpu) foreach { message => throw new RuntimeException(message) }
     }
 

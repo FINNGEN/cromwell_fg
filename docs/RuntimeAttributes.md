@@ -507,7 +507,9 @@ Rules and limitations:
 
 * [`predefinedMachineType`](#predefinedmachinetype-alpha) takes precedence over `machineFamily`, which takes precedence over the family implied by `cpuPlatform`. `cpuPlatform` is still passed to GCP as the minimum CPU platform; make sure it is valid for the selected family.
 * GPU accelerators (`gpuCount`/`gpuType`) can only be used with `n1`; any other family fails validation.
-* `n4` and `n4d` only support Hyperdisk. On these families the boot disk and all `SSD` and `HDD` disks are created as `hyperdisk-balanced`, and `LOCAL` disks fail validation.
+* `n4` and `n4d` only support Hyperdisk. On these families the boot disk and all `SSD` and `HDD` disks are created as `hyperdisk-balanced`, and `LOCAL` disks fail validation. Hyperdisk Balanced disks must be at least 4 GB, so smaller disks (and boot disks) are rounded up to 4 GB.
+* `e2` does not support local SSDs, so `LOCAL` disks fail validation.
+* These disk rules also apply to a [`predefinedMachineType`](#predefinedmachinetype-alpha) of one of these families, e.g. `n4-standard-8` or `e2-medium`, whatever `machineFamily` is set to.
 * Requests above a family's vCPU or memory maximum fail validation instead of being capped: `n4` above 80 vCPUs or
   640 GB, `n4d` above 96 vCPUs or 768 GB, `e2` above 32 vCPUs or 128 GB.
 

@@ -234,7 +234,8 @@ class GcpBatchRequestFactoryImpl()(implicit gcsTransferConfiguration: GcsTransfe
     val networkPolicy = createNetworkPolicy(networkInterface.build())
     // An explicit machine family only applies to custom machine types; a predefined machine type takes precedence
     val machineFamily = if (runtimeAttributes.machine.isDefined) None else runtimeAttributes.machineFamily
-    val hyperdiskOnly = machineFamily.exists(_.requiresHyperdisk)
+    // Also true for predefined N4/N4D machine types
+    val hyperdiskOnly = runtimeAttributes.hyperdiskOnly
     val allDisks = toDisks(allDisksToBeMounted, hyperdiskOnly)
     val allVolumes = toVolumes(allDisksToBeMounted) ::: createParameters.targetLogFile.map { targetLogFile =>
       Volume.newBuilder

@@ -37,6 +37,18 @@ trait CustomMachineType {
     */
   def requiresHyperdisk: Boolean = false
 
+  /**
+    * Whether this family supports LOCAL (local SSD) disks.
+    */
+  def supportsLocalSsd: Boolean = !requiresHyperdisk
+
+  /**
+    * Why LOCAL disks are rejected for this family, completing "The <family> machine family ...".
+    */
+  def localSsdUnsupportedReason: String =
+    if (requiresHyperdisk) "only supports Hyperdisk storage, so LOCAL (local SSD) disks cannot be used"
+    else "does not support LOCAL (local SSD) disks"
+
   // Shown in metadata for the `machineFamily` runtime attribute
   override def toString: String = family
 
@@ -171,6 +183,19 @@ object CustomMachineType {
     supportedFamilies.find(_.family.equalsIgnoreCase(family.trim))
 
   /**
+    * The supported family of a predefined machine type, from its series prefix, e.g. "n4d" for "n4d-standard-8".
+    * None for series not in `supportedFamilies` and for legacy N1 custom types such as "custom-4-4096".
+    */
+  def fromPredefinedMachineType(machineType: String): Option[CustomMachineType] =
+    fromFamily(machineType.trim.takeWhile(_ != '-'))
+
+  /**
+    * Smallest Hyperdisk Balanced disk GCP allows, in GiB. Smaller disks are rounded up to it.
+    * https://cloud.google.com/compute/docs/disks/hyperdisks
+    */
+  val HyperdiskBalancedMinSizeGb: Int = 4
+
+  /**
     * Valid cpu counts for N2D and N4D: 2, 4, 8, 16, then multiples of 16 up to 96.
     * Counts above 96 are capped at 96; families that must reject them instead set `maxCpu`.
     */
@@ -285,7 +310,7 @@ case object N4DCustomMachineType extends CustomMachineType {
 }
 
 /**
-  * E2 machines support at most 32 cpus and 128 GB of memory.
+  * E2 machines support at most 32 cpus and 128 GB of memory, and do not support local SSDs.
   */
 case object E2CustomMachineType extends CustomMachineType {
   override val family: String = "e2"
@@ -296,6 +321,7 @@ case object E2CustomMachineType extends CustomMachineType {
 
   override val maxCpu: Option[Int] = Option(32)
   override val maxMemory: Option[MemorySize] = Option(MemorySize(128, MemoryUnit.GB))
+  override val supportsLocalSsd: Boolean = false
 
   override def validateCpu(cpu: Refined[Int, Positive]): Int =
     // Any multiple of 2, at least 2. The maximum of 32 is enforced by `limitViolation`.

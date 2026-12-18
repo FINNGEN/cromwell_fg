@@ -3,10 +3,15 @@ package cromwell.backend.google.batch.models
 import cats.implicits.{catsSyntaxValidatedId, toTraverseOps}
 import com.typesafe.config.Config
 import common.validation.ErrorOr.ErrorOr
-import cromwell.backend.google.batch.io.{GcpBatchAttachedDisk, GcpBatchWorkingDisk}
+import cromwell.backend.google.batch.io.{DiskType, GcpBatchAttachedDisk, GcpBatchWorkingDisk}
 import cromwell.backend.google.batch.models.GcpBatchRuntimeAttributes.BootDiskSizeKey
 import cromwell.backend.google.batch.models.GpuResource.GpuType
-import cromwell.backend.google.batch.util.{GpuTypeValidation, GpuValidation, MachineTypeValidation}
+import cromwell.backend.google.batch.util.{
+  GpuTypeValidation,
+  GpuValidation,
+  MachineFamilyValidation,
+  MachineTypeValidation
+}
 import cromwell.backend.standard.StandardValidatedRuntimeAttributesBuilder
 import cromwell.backend.validation._
 import eu.timepit.refined._
@@ -58,10 +63,32 @@ final case class GcpBatchRuntimeAttributes(cpu: Int Refined Positive,
                                            failOnStderr: Boolean,
                                            continueOnReturnCode: ContinueOnReturnCode,
                                            noAddress: Boolean,
-                                           checkpointFilename: Option[String]
-)
+                                           checkpointFilename: Option[String],
+                                           machineFamily: Option[CustomMachineType] = None
+) {
+
+  /**
+    * The supported family whose disk constraints apply: that of the predefined machine type if one is set, otherwise
+    * the explicit `machineFamily`.
+    */
+  lazy val diskMachineFamily: Option[CustomMachineType] =
+    GcpBatchRuntimeAttributes.diskMachineFamily(machine, machineFamily)
+
+  /**
+    * Whether the VM only supports Hyperdisk, so its boot disk and SSD/HDD disks must be created as Hyperdisk Balanced.
+    */
+  lazy val hyperdiskOnly: Boolean = diskMachineFamily.exists(_.requiresHyperdisk)
+}
 
 object GcpBatchRuntimeAttributes {
+
+  def diskMachineFamily(machine: Option[MachineType],
+                        machineFamily: Option[CustomMachineType]
+  ): Option[CustomMachineType] =
+    machine match {
+      case Some(predefined) => CustomMachineType.fromPredefinedMachineType(predefined.machineType)
+      case None => machineFamily
+    }
 
   val ZonesKey = "zones"
   private val ZonesDefaultValue = WomString("us-central1-a us-central1-b us-central1-c us-central1-f")
@@ -90,6 +117,8 @@ object GcpBatchRuntimeAttributes {
 
   val MachineTypeKey = "predefinedMachineType"
 
+  val MachineFamilyKey = "machineFamily"
+
   val CheckpointFileKey = "checkpointFile"
   private val checkpointFileValidationInstance = new StringRuntimeAttributesValidation(CheckpointFileKey).optional
 
@@ -105,6 +134,10 @@ object GcpBatchRuntimeAttributes {
     cpuPlatformValidationInstance
   private def machineTypeValidation(runtimeConfig: Option[Config]): OptionalRuntimeAttributesValidation[MachineType] =
     MachineTypeValidation.optional
+  private def machineFamilyValidation(
+    runtimeConfig: Option[Config]
+  ): OptionalRuntimeAttributesValidation[CustomMachineType] =
+    MachineFamilyValidation.optionalWithConfigDefault(runtimeConfig)
   private def gpuTypeValidation(runtimeConfig: Option[Config]): OptionalRuntimeAttributesValidation[GpuType] =
     GpuTypeValidation.optional
 
@@ -169,6 +202,7 @@ object GcpBatchRuntimeAttributes {
         cpuValidation(runtimeConfig),
         cpuPlatformValidation(runtimeConfig),
         machineTypeValidation(runtimeConfig),
+        machineFamilyValidation(runtimeConfig),
         disksValidation(runtimeConfig),
         noAddressValidation(runtimeConfig),
         zonesValidation(runtimeConfig),
@@ -192,6 +226,10 @@ object GcpBatchRuntimeAttributes {
     )
     val machineType: Option[MachineType] = RuntimeAttributesValidation.extractOption(
       machineTypeValidation(runtimeAttrsConfig).key,
+      validatedRuntimeAttributes
+    )
+    val machineFamily: Option[CustomMachineType] = RuntimeAttributesValidation.extractOption(
+      machineFamilyValidation(runtimeAttrsConfig).key,
       validatedRuntimeAttributes
     )
     val checkpointFileName: Option[String] =
@@ -224,6 +262,17 @@ object GcpBatchRuntimeAttributes {
       )
     }
 
+    // Machine family is ignored when a predefined machine type is given, so only check it otherwise
+    val effectiveMachineFamily: Option[CustomMachineType] = if (machineType.isDefined) None else machineFamily
+
+    effectiveMachineFamily foreach { family =>
+      if (gpuResource.isDefined && family != N1CustomMachineType) {
+        throw new RuntimeException(
+          s"GPU accelerators ('gpuType'/'gpuCount') can only be attached to the n1 machine family, but '$MachineFamilyKey' is '${family.family}'."
+        )
+      }
+    }
+
     val docker: String = Containers.extractContainer(validatedRuntimeAttributes)
     val failOnStderr: Boolean =
       RuntimeAttributesValidation.extract(failOnStderrValidation(runtimeAttrsConfig), validatedRuntimeAttributes)
@@ -243,6 +292,20 @@ object GcpBatchRuntimeAttributes {
     val disks: Seq[GcpBatchAttachedDisk] =
       RuntimeAttributesValidation.extract(disksValidation(runtimeAttrsConfig), validatedRuntimeAttributes)
 
+    // Disk constraints also apply to predefined machine types of a supported family, e.g. "n4-standard-8"
+    diskMachineFamily(machineType, machineFamily) foreach { family =>
+      if (!family.supportsLocalSsd && disks.exists(_.diskType == DiskType.LOCAL)) {
+        throw new RuntimeException(
+          s"The ${family.family} machine family ${family.localSsdUnsupportedReason}. Use SSD or HDD disks instead."
+        )
+      }
+    }
+
+    // cpu and memory limits only apply to the custom machine type built from them
+    effectiveMachineFamily foreach { family =>
+      family.limitViolation(memory, cpu) foreach { message => throw new RuntimeException(message) }
+    }
+
     new GcpBatchRuntimeAttributes(
       cpu = cpu,
       cpuPlatform = cpuPlatform,
@@ -257,7 +320,8 @@ object GcpBatchRuntimeAttributes {
       failOnStderr = failOnStderr,
       continueOnReturnCode = continueOnReturnCode,
       noAddress = noAddress,
-      checkpointFilename = checkpointFileName
+      checkpointFilename = checkpointFileName,
+      machineFamily = machineFamily
     )
   }
 

@@ -286,6 +286,208 @@ final class GcpBatchRuntimeAttributesSpec
       assertBatchRuntimeAttributesSuccessfulCreation(runtimeAttributes, expectedRuntimeAttributes, workflowOptions)
     }
 
+    "parse machineFamily from workflow options default runtime attributes" in {
+      val runtimeAttributes = Map("docker" -> WomString("ubuntu:latest"))
+      val workflowOptions = workflowOptionsWithDefaultRA(Map("machineFamily" -> JsString("n2d")))
+      val expectedRuntimeAttributes = expectedDefaults.copy(machineFamily = Option(N2DCustomMachineType))
+      assertBatchRuntimeAttributesSuccessfulCreation(runtimeAttributes, expectedRuntimeAttributes, workflowOptions)
+    }
+
+    "let a task's machineFamily override the workflow options default" in {
+      val runtimeAttributes = Map("docker" -> WomString("ubuntu:latest"), "machineFamily" -> WomString("N4"))
+      val workflowOptions = workflowOptionsWithDefaultRA(Map("machineFamily" -> JsString("n2d")))
+      val expectedRuntimeAttributes = expectedDefaults.copy(machineFamily = Option(N4CustomMachineType))
+      assertBatchRuntimeAttributesSuccessfulCreation(runtimeAttributes, expectedRuntimeAttributes, workflowOptions)
+    }
+
+    "fail to validate an unsupported machineFamily" in {
+      val runtimeAttributes = Map("docker" -> WomString("ubuntu:latest"), "machineFamily" -> WomString("c3"))
+      assertBatchRuntimeAttributesFailedCreation(
+        runtimeAttributes,
+        "Invalid 'machineFamily': 'c3' is not a supported machine family. Supported families: n1, n2, n2d, n4, n4d, e2."
+      )
+    }
+
+    "accept GPUs with the n1 machine family" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "gpuCount" -> WomInteger(1),
+        "machineFamily" -> WomString("n1")
+      )
+      val expectedRuntimeAttributes = expectedDefaults.copy(
+        gpuResource = Option(GpuResource(GpuType.DefaultGpuType, refineMV[Positive](1))),
+        machineFamily = Option(N1CustomMachineType)
+      )
+      assertBatchRuntimeAttributesSuccessfulCreation(runtimeAttributes, expectedRuntimeAttributes)
+    }
+
+    "fail to validate GPUs with a machine family other than n1" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "gpuCount" -> WomInteger(1),
+        "machineFamily" -> WomString("n2d")
+      )
+      assertBatchRuntimeAttributesFailedCreation(
+        runtimeAttributes,
+        "GPU accelerators ('gpuType'/'gpuCount') can only be attached to the n1 machine family, but 'machineFamily' is 'n2d'."
+      )
+    }
+
+    "fail to validate local SSD disks with the n4 machine family" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "disks" -> WomString("local-disk 375 LOCAL"),
+        "machineFamily" -> WomString("n4")
+      )
+      assertBatchRuntimeAttributesFailedCreation(
+        runtimeAttributes,
+        "The n4 machine family only supports Hyperdisk storage, so LOCAL (local SSD) disks cannot be used."
+      )
+    }
+
+    "fail to validate local SSD disks with the e2 machine family" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "disks" -> WomString("local-disk 375 LOCAL"),
+        "machineFamily" -> WomString("e2")
+      )
+      assertBatchRuntimeAttributesFailedCreation(
+        runtimeAttributes,
+        "The e2 machine family does not support LOCAL (local SSD) disks. Use SSD or HDD disks instead."
+      )
+    }
+
+    "fail to validate local SSD disks with a predefined n4d machine type" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "disks" -> WomString("local-disk 375 LOCAL"),
+        "predefinedMachineType" -> WomString("n4d-standard-8")
+      )
+      assertBatchRuntimeAttributesFailedCreation(
+        runtimeAttributes,
+        "The n4d machine family only supports Hyperdisk storage, so LOCAL (local SSD) disks cannot be used."
+      )
+    }
+
+    "fail to validate local SSD disks with a predefined e2 machine type" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "disks" -> WomString("local-disk 375 LOCAL"),
+        "predefinedMachineType" -> WomString("e2-standard-4")
+      )
+      assertBatchRuntimeAttributesFailedCreation(
+        runtimeAttributes,
+        "The e2 machine family does not support LOCAL (local SSD) disks."
+      )
+    }
+
+    "validate local SSD disks with a predefined machine type that supports them, despite machineFamily" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "disks" -> WomString("local-disk 375 LOCAL"),
+        "machineFamily" -> WomString("n4"),
+        "predefinedMachineType" -> WomString("n2-standard-4")
+      )
+      val expectedRuntimeAttributes = expectedDefaults.copy(
+        disks = Seq(GcpBatchAttachedDisk.parse("local-disk 375 LOCAL").get),
+        machine = Option(MachineType("n2-standard-4")),
+        machineFamily = Option(N4CustomMachineType)
+      )
+      assertBatchRuntimeAttributesSuccessfulCreation(runtimeAttributes, expectedRuntimeAttributes)
+    }
+
+    "require Hyperdisk for n4/n4d machine families and predefined machine types" in {
+      expectedDefaults.hyperdiskOnly shouldBe false
+      expectedDefaults.copy(machineFamily = Option(N4CustomMachineType)).hyperdiskOnly shouldBe true
+      expectedDefaults.copy(machineFamily = Option(N4DCustomMachineType)).hyperdiskOnly shouldBe true
+      expectedDefaults.copy(machineFamily = Option(E2CustomMachineType)).hyperdiskOnly shouldBe false
+      expectedDefaults.copy(machine = Option(MachineType("n4-standard-8"))).hyperdiskOnly shouldBe true
+      expectedDefaults.copy(machine = Option(MachineType("n4d-highmem-16"))).hyperdiskOnly shouldBe true
+      expectedDefaults.copy(machine = Option(MachineType("n4-custom-4-8192"))).hyperdiskOnly shouldBe true
+      // A predefined machine type takes precedence over machineFamily
+      expectedDefaults
+        .copy(machine = Option(MachineType("n2-standard-4")), machineFamily = Option(N4CustomMachineType))
+        .hyperdiskOnly shouldBe false
+      expectedDefaults
+        .copy(machine = Option(MachineType("n4-standard-4")), machineFamily = Option(N2CustomMachineType))
+        .hyperdiskOnly shouldBe true
+    }
+
+    "fail to validate too many cpus with the e2 machine family" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "cpu" -> WomInteger(64),
+        "machineFamily" -> WomString("e2")
+      )
+      assertBatchRuntimeAttributesFailedCreation(
+        runtimeAttributes,
+        "The e2 machine family supports at most 32 cpus, but 64 were requested."
+      )
+    }
+
+    "fail to validate too many cpus with the n4 machine family" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "cpu" -> WomInteger(81),
+        "machineFamily" -> WomString("n4")
+      )
+      assertBatchRuntimeAttributesFailedCreation(
+        runtimeAttributes,
+        "The n4 machine family supports at most 80 cpus, but 81 were requested."
+      )
+    }
+
+    "fail to validate too much memory with the n4 machine family" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "memory" -> WomString("641 GB"),
+        "machineFamily" -> WomString("n4")
+      )
+      assertBatchRuntimeAttributesFailedCreation(
+        runtimeAttributes,
+        "The n4 machine family supports at most"
+      )
+    }
+
+    "fail to validate too many cpus with the n4d machine family" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "cpu" -> WomInteger(97),
+        "machineFamily" -> WomString("n4d")
+      )
+      assertBatchRuntimeAttributesFailedCreation(
+        runtimeAttributes,
+        "The n4d machine family supports at most 96 cpus, but 97 were requested."
+      )
+    }
+
+    "fail to validate too much memory with the n4d machine family" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "memory" -> WomString("769 GB"),
+        "machineFamily" -> WomString("n4d")
+      )
+      assertBatchRuntimeAttributesFailedCreation(
+        runtimeAttributes,
+        "The n4d machine family supports at most"
+      )
+    }
+
+    "ignore machineFamily constraints when predefinedMachineType is set" in {
+      val runtimeAttributes = Map(
+        "docker" -> WomString("ubuntu:latest"),
+        "cpu" -> WomInteger(64),
+        "machineFamily" -> WomString("e2"),
+        "predefinedMachineType" -> WomString("n2-standard-64")
+      )
+      val expectedRuntimeAttributes = expectedDefaults.copy(
+        cpu = refineMV(64),
+        machine = Option(MachineType("n2-standard-64")),
+        machineFamily = Option(E2CustomMachineType)
+      )
+      assertBatchRuntimeAttributesSuccessfulCreation(runtimeAttributes, expectedRuntimeAttributes)
+    }
+
     "require GPU provisioning when GPU is required" in {
       val runtimeAttributes = Map(
         "docker" -> WomString("ubuntu:latest"),

@@ -3,7 +3,7 @@ package cromwell.backend.google.batch.util
 import com.google.cloud.batch.v1.AllocationPolicy.{Accelerator, AttachedDisk, Disk, ProvisioningModel}
 import com.google.cloud.batch.v1.Volume
 import cromwell.backend.google.batch.io.{DiskType, GcpBatchAttachedDisk, GcpBatchReferenceFilesDisk}
-import cromwell.backend.google.batch.models.{GcpBatchRuntimeAttributes, GpuResource}
+import cromwell.backend.google.batch.models.{CustomMachineType, GcpBatchRuntimeAttributes, GpuResource}
 import wom.format.MemorySize
 
 trait BatchUtilityConversions {
@@ -39,7 +39,12 @@ trait BatchUtilityConversions {
   def toProvisioningModel(preemptible: Boolean): ProvisioningModel =
     if (preemptible) ProvisioningModel.SPOT else ProvisioningModel.STANDARD
 
-  def toDisks(disks: Seq[GcpBatchAttachedDisk]): List[AttachedDisk] = disks.map(toDisk).toList
+  /**
+    * @param hyperdiskOnly If true (e.g. for N4/N4D machines), SSD and HDD disks are created as Hyperdisk Balanced,
+    *                      at least `HyperdiskBalancedMinSizeGb` large.
+    */
+  def toDisks(disks: Seq[GcpBatchAttachedDisk], hyperdiskOnly: Boolean = false): List[AttachedDisk] =
+    disks.map(toDisk(_, hyperdiskOnly)).toList
 
   def toVolumes(disks: Seq[GcpBatchAttachedDisk]): List[Volume] = disks.map(toVolume).toList
 
@@ -58,10 +63,14 @@ trait BatchUtilityConversions {
     }
   }
 
-  private def toDisk(disk: GcpBatchAttachedDisk): AttachedDisk = {
+  private def toDisk(disk: GcpBatchAttachedDisk, hyperdiskOnly: Boolean): AttachedDisk = {
+    val batchDiskType = toBatchDiskType(disk.diskType, hyperdiskOnly)
+    val sizeGb =
+      if (batchDiskType == HyperdiskBalancedType) disk.sizeGb max CustomMachineType.HyperdiskBalancedMinSizeGb
+      else disk.sizeGb
     val googleDisk = Disk.newBuilder
-      .setSizeGb(disk.sizeGb.toLong)
-      .setType(toBatchDiskType(disk.diskType))
+      .setSizeGb(sizeGb.toLong)
+      .setType(batchDiskType)
 
     disk match {
       case refDisk: GcpBatchReferenceFilesDisk =>
@@ -78,14 +87,30 @@ trait BatchUtilityConversions {
 
   }
 
-  private def toBatchDiskType(diskType: DiskType) = diskType match {
+  private def toBatchDiskType(diskType: DiskType, hyperdiskOnly: Boolean) = diskType match {
+    case DiskType.HDD | DiskType.SSD if hyperdiskOnly => HyperdiskBalancedType
     case DiskType.HDD => "pd-standard"
     case DiskType.SSD => "pd-ssd"
     case DiskType.LOCAL => "local-ssd"
   }
 
-  def convertGbToMib(runtimeAttributes: GcpBatchRuntimeAttributes): Long =
-    (runtimeAttributes.bootDiskSize * 953.7).toLong
+  val HyperdiskBalancedType = "hyperdisk-balanced"
+
+  // Boot disk for machine families that only support Hyperdisk. Image and size are left unset so that Batch keeps
+  // choosing its default image and sizes the disk from the task's ComputeResource.bootDiskMib, as for other families.
+  lazy val hyperdiskBootDisk: Disk =
+    Disk.newBuilder
+      .setType(HyperdiskBalancedType)
+      .build
+
+  // Hyperdisk Balanced minimum size in MiB. Not derived through the GB conversion below, which would give 3814 MiB.
+  val HyperdiskBalancedMinSizeMib: Long = CustomMachineType.HyperdiskBalancedMinSizeGb * 1024L
+
+  def convertGbToMib(runtimeAttributes: GcpBatchRuntimeAttributes): Long = {
+    val bootDiskMib = (runtimeAttributes.bootDiskSize * 953.7).toLong
+    // The boot disk of a Hyperdisk-only VM is Hyperdisk Balanced, so it must meet that type's minimum size
+    if (runtimeAttributes.hyperdiskOnly) bootDiskMib max HyperdiskBalancedMinSizeMib else bootDiskMib
+  }
 
   // Create accelerators for GPUs
   def toAccelerator(gpuResource: GpuResource): Accelerator.Builder =

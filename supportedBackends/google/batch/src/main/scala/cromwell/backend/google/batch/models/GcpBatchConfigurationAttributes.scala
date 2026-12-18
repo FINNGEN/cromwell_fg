@@ -123,6 +123,7 @@ object GcpBatchConfigurationAttributes extends GcpBatchReferenceFilesMappingOper
     "default-runtime-attributes.noAddress",
     "default-runtime-attributes.preemptible",
     "default-runtime-attributes.zones",
+    "default-runtime-attributes.machineFamily",
     "virtual-private-cloud",
     "virtual-private-cloud.network-name",
     "virtual-private-cloud.subnetwork-name",
